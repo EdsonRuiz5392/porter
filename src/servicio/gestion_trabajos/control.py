@@ -3,16 +3,20 @@ El "cerebro" de los trabajos: decide qué pasa con cada uno y en qué momento,
 usando a cola.py, launcher.py y persistencia.py como sus herramientas.
 Responsable: Dylan.
 Ver docs/technical-guide/contratos-interfaces.md, sección 7.
-Se apoya en: ADR-005 (saturación y duplicados), ADR-001 (modelo de concurrencia).
-RF que cubre: 01, 02, 03, 05, 06, 07, 08, 09, 17, 25, 27.
+Se apoya en: ADR-005 (saturación y duplicados), ADR-001 (modelo de concurrencia),
+ADR-015 (salida por partes), ADR-016 (marca de entorno y ventana de arranque),
+ADR-017 (errores recientes), ADR-018 (base ocupada: el cupo se libera siempre).
+RF que cubre: 01, 02, 03, 05, 06, 07, 08, 09, 11, 13, 17, 24, 25, 27.
 """
 
 import asyncio
+import json
 import os
 import signal
 import uuid
 from datetime import datetime, timezone
 from src.comun.models import Job, JobStatus
+from src.servicio.gestion_trabajos.launcher import terminar_por_marca
 
 
 class ControlError(Exception):
@@ -45,6 +49,11 @@ MAX_COMMAND_LEN = 4096
 MAX_ARGS = 1000
 MAX_ARGS_TOTAL_LEN = 65536
 MAX_REQUEST_ID_LEN = 128
+
+# ADR-015: tamaño máximo de una parte de salida si nadie pide otro. Igual al
+# máximo de mensaje del avance 2 (1 MiB), menos espacio para el resto de la respuesta.
+MAX_RESPUESTA_SALIDA = 1048576
+MARGEN_RESPUESTA = 1024
 
 
 def _timestamp_utc() -> str:
@@ -83,6 +92,7 @@ class Control:
         max_concurrency: int,
         grace_seconds: float,
         data_dir: str,
+        max_respuesta_salida: int = MAX_RESPUESTA_SALIDA,
     ):
         self.cola = cola
         self.launcher = launcher
@@ -96,13 +106,20 @@ class Control:
         self._reserved_count = 0
         self._active_processes: dict[str, asyncio.subprocess.Process] = {}
         self._accepting = True
-        self._recent_errors_count = 0
+        # ADR-015: lo máximo que puede medir una respuesta de "output" (bytes de JSON).
+        self.max_respuesta_salida = max_respuesta_salida
         self._cancel_requested: set[str] = set()
         # F1/F7: un solo submit a la vez entre "revisar" y "encolar".
         self._submit_lock = asyncio.Lock()
         # F3: trabajos que ya salieron de la cola y cuyo _run_job sigue vivo
         # (arrancando o corriendo).
         self._en_curso: set[str] = set()
+        # ADR-018: trabajos que ya cuentan en _running_count. Se lleva en
+        # memoria para poder liberar el cupo aunque la base no responda.
+        self._corriendo: set[str] = set()
+        # ADR-017 (revisión 1): submits que ya guardaron el trabajo y aún no
+        # lo meten a la cola; health los cuenta como "queued".
+        self._admitiendo = 0
 
     def _rutas_salida(self, job_id: str) -> tuple[str, str]:
         """
@@ -167,8 +184,13 @@ class Control:
         return existing
 
     async def submit(
-        self, command: str, args: list[str], client_request_id: str | None
+        self, command: str, args: list[str], client_request_id: str | None,
+        origen: str | None = None,
     ) -> Job:
+        """
+        origen: dirección del cliente ("ip:puerto"); solo se usa para la
+        bitácora, para saber desde qué equipo se envió cada trabajo (RNF-22).
+        """
         if not self._accepting:
             self.bitacora.log_event(None, "REJECTED", "SERVICE_CLOSING: el servicio está cerrando")
             raise ServiceClosingError("El servicio está cerrando y no acepta nuevos trabajos.")
@@ -201,19 +223,26 @@ class Control:
                 stderr_path=stderr_path,
             )
 
+            self._admitiendo += 1
             try:
-                await self.persistencia.save_job(job)
-            except Exception:
-                # Red de seguridad: la restricción UNIQUE de la base (F8).
-                if client_request_id:
-                    existing = await self.persistencia.find_by_client_request_id(client_request_id)
-                    if existing:
-                        return self._resolver_duplicado(existing, command, args, client_request_id)
-                raise
+                try:
+                    await self.persistencia.save_job(job)
+                except Exception:
+                    # Red de seguridad: la restricción UNIQUE de la base (F8).
+                    if client_request_id:
+                        existing = await self.persistencia.find_by_client_request_id(client_request_id)
+                        if existing:
+                            return self._resolver_duplicado(existing, command, args, client_request_id)
+                    raise
 
-            # Encolar justo después de guardar; la bitácora al final.
-            self.cola.enqueue(job_id)
-            self.bitacora.log_event(job_id, "CREATED", f"Comando: {command}")
+                # Encolar justo después de guardar; la bitácora al final.
+                self.cola.enqueue(job_id)
+            finally:
+                self._admitiendo -= 1
+            detalle = f"Comando: {command}"
+            if origen:
+                detalle += f" | origen={origen}"
+            self.bitacora.log_event(job_id, "CREATED", detalle)
 
         asyncio.create_task(self._try_dispatch())
         return job
@@ -259,34 +288,110 @@ class Control:
                 self._cancel_requested.add(job_id)
                 proc = self._active_processes.get(job_id)
                 if proc:
-                    asyncio.create_task(self.launcher.cancel(proc, self.grace_seconds))
+                    asyncio.create_task(self.launcher.cancel(proc, self.grace_seconds, job_id))
                 # Si aún no hay proceso, _run_job revisa _cancel_requested.
             return "CANCELING"
 
         return "ALREADY_FINISHED"
 
-    async def get_output(self, job_id: str, stream: str) -> str | None:
+    @staticmethod
+    def _entero(valor, nombre: str, minimo: int):
+        """Valida un entero del protocolo (los booleanos de JSON no cuentan como números)."""
+        if isinstance(valor, bool) or not isinstance(valor, int) or valor < minimo:
+            raise InvalidRequestError(f"'{nombre}' debe ser un número entero mayor o igual a {minimo}.")
+        return valor
+
+    @staticmethod
+    def _corte_utf8(datos: bytes) -> int:
+        """
+        Cuántos bytes conservar para no partir un carácter UTF-8 a la mitad
+        (un carácter ocupa de 1 a 4 bytes). Si el final no es UTF-8 válido
+        (salida binaria) no se recorta nada.
+        """
+        n = len(datos)
+        for atras in range(1, min(4, n) + 1):
+            b = datos[n - atras]
+            if b & 0xC0 == 0x80:              # byte de continuación: seguir buscando el inicio
+                continue
+            if b < 0x80:
+                largo = 1
+            elif b >> 5 == 0b110:
+                largo = 2
+            elif b >> 4 == 0b1110:
+                largo = 3
+            elif b >> 3 == 0b11110:
+                largo = 4
+            else:
+                return n
+            return n if largo <= atras else n - atras
+        return n
+
+    async def get_output(self, job_id: str, stream: str, offset=0, limit=None,
+                         max_bytes=None) -> dict | None:
+        """
+        ADR-015: devuelve UNA PARTE de la salida, empezando en el byte `offset`.
+
+        - limit: máximo de bytes del archivo a leer (opcional).
+        - max_bytes: máximo que el cliente acepta por mensaje (opcional); se
+          respeta además el máximo del servicio.
+        La parte se recorta para que, ya escapada como JSON, quepa en la
+        respuesta, y nunca corta un carácter UTF-8 a la mitad. El cliente
+        repite con offset=next_offset hasta que eof sea True.
+
+        Regresa None si el trabajo no existe.
+        """
         self._validar_job_id(job_id)
         if stream not in ("stdout", "stderr"):
             raise InvalidRequestError("'stream' debe ser \"stdout\" o \"stderr\".")
+        offset = self._entero(0 if offset is None else offset, "offset", 0)
+        if limit is not None:
+            limit = self._entero(limit, "limit", 1)
+        presupuesto = self.max_respuesta_salida
+        if max_bytes is not None:
+            presupuesto = min(presupuesto, self._entero(max_bytes, "max_bytes", 4096))
+        presupuesto -= MARGEN_RESPUESTA
+
         job = await self.persistencia.load_job(job_id)
         if not job:
             return None
-
+        terminado = job.status in (JobStatus.SUCCEEDED, JobStatus.FAILED, JobStatus.CANCELED)
         path = job.stdout_path if stream == "stdout" else job.stderr_path
-        if not path:
-            return ""
 
-        def _read_file():
+        def _leer_parte():
             try:
-                # F6: la salida se guarda como bytes; bytes inválidos -> "�".
-                with open(path, "r", encoding="utf-8", errors="replace") as f:
-                    return f.read()
-            except FileNotFoundError:
-                return ""
+                with open(path, "rb") as f:
+                    total = os.fstat(f.fileno()).st_size
+                    f.seek(offset)
+                    cuanto = presupuesto if limit is None else min(limit, presupuesto)
+                    datos = f.read(cuanto)
+            except (FileNotFoundError, TypeError):           # sin archivo todavía, o sin ruta
+                return b"", 0
+            if offset + len(datos) < total:                  # no es el final: no partir caracteres
+                corte = self._corte_utf8(datos)
+                datos = datos[:corte] if corte else datos
+            return datos, total
 
         loop = asyncio.get_running_loop()
-        return await loop.run_in_executor(None, _read_file)
+        datos, total = await loop.run_in_executor(None, _leer_parte)
+        # F6: la salida se guarda como bytes; bytes inválidos -> "\ufffd".
+        texto = datos.decode("utf-8", errors="replace")
+        # Si al escaparse como JSON no cabe (comillas, controles, no ASCII), se achica.
+        while datos and len(json.dumps(texto)) > presupuesto:
+            nuevo = max(1, int(len(datos) * presupuesto / len(json.dumps(texto)) * 0.9))
+            datos = datos[:nuevo]
+            corte = self._corte_utf8(datos)
+            datos = datos[:corte] if corte else datos
+            texto = datos.decode("utf-8", errors="replace")
+
+        siguiente = offset + len(datos)
+        return {
+            "content": texto,
+            "offset": offset,
+            "next_offset": siguiente,
+            "total_size": total,
+            "eof": siguiente >= total,
+            "finished": terminado,
+        }
 
     async def mark_running(self, job_id: str, pid: int) -> None:
         job = await self.persistencia.load_job(job_id)
@@ -297,31 +402,40 @@ class Control:
             await self.persistencia.save_job(job)
             self._reserved_count = max(0, self._reserved_count - 1)
             self._running_count += 1
+            self._corriendo.add(job_id)
             self.bitacora.log_event(job_id, "STARTED", f"PID: {pid}")
 
     async def mark_finished(
         self, job_id: str, exit_code: int | None, status: JobStatus
     ) -> None:
-        job = await self.persistencia.load_job(job_id)
-        if job:
-            ya_habia_arrancado = job.started_at is not None
-
-            job.status = status
-            job.exit_code = exit_code
-            job.finished_at = _timestamp_utc()
-            await self.persistencia.save_job(job)
-
+        """
+        ADR-018: nunca lanza excepciones y siempre libera el cupo, aunque la
+        base no responda. Antes, si guardar el resultado fallaba, el trabajo se
+        quedaba en memoria como "en curso" y su lugar de ejecución se perdía
+        hasta reiniciar el servicio.
+        """
+        try:
+            job = await self.persistencia.load_job(job_id)
+            if job:
+                job.status = status
+                job.exit_code = exit_code
+                job.finished_at = _timestamp_utc()
+                await self.persistencia.save_job(job)
+                self.bitacora.log_event(job_id, status.value, f"Exit code: {exit_code}")
+        except Exception as e:
+            # La fila queda como estaba (QUEUED o RUNNING); al siguiente
+            # arranque la recuperación la marca como interrumpida (ADR-010).
+            self.bitacora.log_event(
+                job_id, "PERSIST_ERROR",
+                f"No se pudo guardar el estado final {status.value} (exit code {exit_code}): {e}",
+            )
+        finally:
             self._active_processes.pop(job_id, None)
             self._cancel_requested.discard(job_id)
             self._en_curso.discard(job_id)
-
-            if ya_habia_arrancado:
+            if job_id in self._corriendo:
+                self._corriendo.discard(job_id)
                 self._running_count = max(0, self._running_count - 1)
-
-            if status == JobStatus.FAILED:
-                self._recent_errors_count += 1
-
-            self.bitacora.log_event(job_id, status.value, f"Exit code: {exit_code}")
             asyncio.create_task(self._try_dispatch())
 
     async def _try_dispatch(self) -> None:
@@ -345,6 +459,21 @@ class Control:
             self._en_curso.discard(job_id)
             return
 
+        # ADR-016 (INC-03): ANTES de crear el proceso se guarda la hora en que
+        # empieza el arranque (launch_started_at). El estado visible sigue
+        # siendo QUEUED hasta mark_running, así que los clientes no ven nada
+        # distinto. Si el servicio cae entre este punto y mark_running, la
+        # recuperación sabe que el trabajo pudo haber arrancado: no lo relanza,
+        # busca sus procesos por la marca de entorno y lo marca interrumpido.
+        try:
+            job.launch_started_at = _timestamp_utc()
+            await self.persistencia.save_job(job)
+        except Exception as e:
+            self._reserved_count = max(0, self._reserved_count - 1)
+            await self.mark_finished(job_id, -1, JobStatus.FAILED)
+            self.bitacora.log_event(job_id, "ERROR", f"No se pudo registrar el arranque: {e}")
+            return
+
         # F3, revisión 1: si lo cancelaron mientras salía de la cola, no se lanza.
         if job_id in self._cancel_requested:
             self._reserved_count = max(0, self._reserved_count - 1)
@@ -361,7 +490,7 @@ class Control:
             self._active_processes[job_id] = proc
             # F3, revisión 2: la cancelación llegó mientras arrancaba.
             if job_id in self._cancel_requested:
-                asyncio.create_task(self.launcher.cancel(proc, self.grace_seconds))
+                asyncio.create_task(self.launcher.cancel(proc, self.grace_seconds, job_id))
 
             exit_code = await self.launcher.stream_output(proc, job.stdout_path, job.stderr_path)
 
@@ -383,7 +512,7 @@ class Control:
             # F6: si algo falla, no dejar el proceso vivo y sin control.
             if proc is not None and proc.returncode is None:
                 try:
-                    await self.launcher.cancel(proc, 0)
+                    await self.launcher.cancel(proc, 0, job_id)
                 except Exception:
                     pass
             if not arrancado:
@@ -392,35 +521,60 @@ class Control:
             self.bitacora.log_event(job_id, "ERROR", str(e))
 
     def _terminar_grupo_huerfano(self, job: Job) -> None:
-        """F5: termina el grupo de procesos de un trabajo que quedó vivo tras una caída."""
-        if not job.pid or not job.started_at:
-            return
-        nuestro = _proceso_es_nuestro(job.pid, job.started_at)
-        if nuestro is False:
-            self.bitacora.log_event(job.id, "ORPHAN_SKIPPED",
-                                    f"PID {job.pid} ahora pertenece a otro proceso; no se toca")
-            return
-        try:
-            # nuestro=True: el líder vive y es nuestro.
-            # nuestro=None: el líder murió; si el grupo existe es porque quedan
-            # descendientes nuestros (POSIX no reutiliza el ID de un grupo vivo).
-            os.killpg(job.pid, signal.SIGKILL)
-            self.bitacora.log_event(job.id, "ORPHAN_KILLED", f"Grupo {job.pid} terminado al recuperar")
-        except ProcessLookupError:
-            pass
-        except PermissionError as e:
-            self.bitacora.log_event(job.id, "ORPHAN_ERROR", str(e))
+        """
+        F5: termina el grupo de procesos de un trabajo que quedó vivo tras una caída.
+        ADR-016: además busca por la marca de entorno, que encuentra los procesos
+        aunque no haya PID guardado (caída en la ventana de arranque) o aunque
+        se hayan salido del grupo con setsid.
+        """
+        terminado = False
+        if job.pid and job.started_at:
+            nuestro = _proceso_es_nuestro(job.pid, job.started_at)
+            if nuestro is False:
+                self.bitacora.log_event(job.id, "ORPHAN_SKIPPED",
+                                        f"PID {job.pid} ahora pertenece a otro proceso; no se toca")
+            else:
+                try:
+                    # nuestro=True: el líder vive y es nuestro.
+                    # nuestro=None: el líder murió; si el grupo existe es porque quedan
+                    # descendientes nuestros (POSIX no reutiliza el ID de un grupo vivo).
+                    os.killpg(job.pid, signal.SIGKILL)
+                    terminado = True
+                    self.bitacora.log_event(job.id, "ORPHAN_KILLED", f"Grupo {job.pid} terminado al recuperar")
+                except ProcessLookupError:
+                    pass
+                except PermissionError as e:
+                    self.bitacora.log_event(job.id, "ORPHAN_ERROR", str(e))
 
-    async def recover_on_startup(self) -> None:
+        # La marca no se confunde con procesos ajenos: solo la tienen los que este
+        # trabajo lanzó, así que es seguro aunque el PID se haya reutilizado.
+        encontrados = terminar_por_marca(job.id)
+        if encontrados and not terminado:
+            self.bitacora.log_event(job.id, "ORPHAN_KILLED",
+                                    f"{encontrados} proceso(s) con la marca del trabajo terminados al recuperar")
+
+    async def recover_on_startup(self, despachar: bool = True) -> None:
+        """
+        RF-13 / ADR-010. Con despachar=False solo deja la cola lista; main.py
+        llama a iniciar_despacho() cuando el puerto ya está abierto, para no
+        lanzar trabajos en un servicio que no va a poder atender a nadie
+        (defecto 6 del vol. 2).
+        """
         all_jobs = await self.persistencia.load_all()
         for job in all_jobs:
-            if job.status == JobStatus.RUNNING:
+            # ADR-016: un QUEUED con launch_started_at estaba arrancando cuando
+            # cayó el servicio; se trata igual que un RUNNING (al menos una vez
+            # -> a lo más una vez).
+            arrancando = job.status == JobStatus.QUEUED and job.launch_started_at
+            if job.status == JobStatus.RUNNING or arrancando:
                 self._terminar_grupo_huerfano(job)
                 job.status = JobStatus.FAILED
                 job.finished_at = _timestamp_utc()
                 job.exit_code = -1
                 await self.persistencia.save_job(job)
-                self.bitacora.log_event(job.id, "INTERRUPTED", "Interrumpido por reinicio del servicio")
+                motivo = ("Interrumpido por reinicio del servicio" if job.pid else
+                          "Interrumpido por reinicio del servicio durante el arranque (sin PID registrado)")
+                self.bitacora.log_event(job.id, "INTERRUPTED", motivo)
             elif job.status == JobStatus.QUEUED:
                 # F2: los trabajos ya aceptados vuelven todos, aunque no quepan.
                 self.cola.restore(job.id)
@@ -432,6 +586,11 @@ class Control:
                 "no se aceptan nuevos hasta que baje",
             )
 
+        if despachar:
+            self.iniciar_despacho()
+
+    def iniciar_despacho(self) -> None:
+        """Empieza a lanzar lo que haya en la cola (lo recuperado al arrancar)."""
         asyncio.create_task(self._try_dispatch())
 
     async def cancel_all_running(self, motivo: str) -> int:
@@ -448,7 +607,7 @@ class Control:
             self.bitacora.log_event(job_id, "CANCEL_REQUESTED", motivo)
             proc = self._active_processes.get(job_id)
             if proc:
-                tareas.append(self.launcher.cancel(proc, self.grace_seconds))
+                tareas.append(self.launcher.cancel(proc, self.grace_seconds, job_id))
             # Si aún no tiene proceso, _run_job ve la cancelación y no lo lanza.
         if tareas:
             await asyncio.gather(*tareas, return_exceptions=True)
@@ -467,8 +626,21 @@ class Control:
     def running_count(self) -> int:
         return self._running_count
 
+    def starting_count(self) -> int:
+        """
+        ADR-017 (revisión 1): trabajos que ya salieron de la cola pero todavía
+        no tienen proceso. En la base siguen como QUEUED (ADR-016).
+        """
+        return max(0, len(self._en_curso) - self._running_count)
+
     def queued_count(self) -> int:
-        return self.cola.size()
+        """
+        ADR-017 (revisión 1): coincide con lo que la base reporta como QUEUED:
+        los que esperan en la cola, los que están arrancando y los que se están
+        admitiendo (ya guardados, a punto de entrar a la cola).
+        """
+        return self.cola.size() + self.starting_count() + self._admitiendo
 
     def recent_errors_count(self) -> int:
-        return self._recent_errors_count
+        """ADR-017: errores dentro de la ventana JOBRUNNER_ERROR_WINDOW (no desde el arranque)."""
+        return self.bitacora.errores_recientes()
