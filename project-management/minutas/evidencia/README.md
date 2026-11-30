@@ -13,5 +13,8 @@ Capturas de pantalla de cada junta, mostradas en las minutas de la carpeta super
 | `junta4-01.png` | 4 · 1 oct | Bitácora y base de datos funcionando |
 | `junta4-02.png` | 4 · 1 oct | Chat de la llamada sobre el diagrama |
 | `junta5-01.png` | 5 · 21 oct | Llamada con los cinco integrantes |
+| `junta6-01.png` | 6 · 25 nov | Ángel presenta el flujo de la entrega final; chat del reparto |
+| `junta6-02.png` | 6 · 25 nov | Tabla de trabajo de los PR, con los cinco integrantes |
+| `junta7-01.png` | 7 · 30 nov | Llamada con cuatro integrantes |
 
 `junta4-01.png` y `junta5-01.png` son capturas en tamaño completo. Las demás son versiones reducidas; para sustituir una por la original, basta subir el archivo con el mismo nombre.
