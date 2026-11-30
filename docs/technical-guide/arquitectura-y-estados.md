@@ -1,44 +1,61 @@
-# Arquitectura y modelo de estados — Porter (Avance 02)
+# Arquitectura y modelo de estados — Porter (entrega final)
 
-Describe cómo está construido el servicio en `main` y qué transiciones de estado son válidas. Las razones de cada decisión están en [`docs/decisions/`](../decisions/); las firmas de las funciones, en [`contratos-interfaces.md`](contratos-interfaces.md).
+Describe cómo está construido el servicio y qué transiciones de estado son válidas. Las razones de cada decisión están en [`docs/decisions/`](../decisions/); las firmas, en [`contratos-interfaces.md`](contratos-interfaces.md).
 
 ## 1. Vista general
 
 ```
-   Cliente (cli.py)
-        │  TCP en 127.0.0.1: 4 bytes de longitud + JSON
-        ▼
-   Entrada (entrada.py) ─────► Operación (configuración, salud, cierre)
-        │  usa protocolo.py
-        ▼
-   Control (control.py)  ─────► Cola (cola.py, solo IDs, en memoria)
-        │        │
-        │        └───────────► Lanzador (launcher.py) ──► un grupo de procesos por trabajo
-        ├────────────────────► Persistencia (SQLite en modo WAL)
-        └────────────────────► Bitácora (jobrunner.log)
+  Laptop (cli.py)            Navegador (monitor, solo lectura)
+        │ TCP, LAN/VPN               │ HTTP
+        ▼                            ▼
+  ┌────────────── Servicio JobRunner (un proceso, asyncio) ──────────────┐
+  │ acceso_red: ¿la IP de origen está en JOBRUNNER_ALLOWED_NETWORKS?     │
+  │      │                                    │                          │
+  │      ▼                                    ▼                          │
+  │ Entrada (entrada.py) ── Operación     Monitor (monitor.py)           │
+  │      │                 (config, salud,     ▲ eventos                 │
+  │      ▼                  cierre)            │                         │
+  │ Control (control.py) ─► Cola ───────► Bitácora (jobrunner.log)       │
+  │      │                                                               │
+  │      ├─► Persistencia (SQLite, modo WAL)                             │
+  │      └─► Lanzador (launcher.py) ──► un grupo de procesos por trabajo │
+  └──────────────────────────────────────────────────────────────────────┘
 ```
 
-`main.py` arma las piezas, recupera el historial y atiende las señales de cierre.
+`main.py` arma las piezas, recupera el historial, abre los puertos y atiende las señales de cierre.
 
-## 2. Modelo de concurrencia
+## 2. Red y acceso (ADR-013, ADR-014)
 
-Un solo proceso y un solo hilo de `asyncio` atienden a los clientes y coordinan los trabajos (ADR-001). Las operaciones de SQLite se despachan a hilos con `run_in_executor` (ADR-003). Cada trabajo es un proceso aparte, en su propio grupo (ADR-008).
+| Capa | Qué hace |
+|---|---|
+| Escucha | En todas las direcciones de `JOBRUNNER_HOST` (por defecto solo `127.0.0.1`). Rechaza al arrancar las direcciones públicas |
+| Acceso | Compara la IP de origen con `JOBRUNNER_ALLOWED_NETWORKS`. Si no está, responde `ACCESS_DENIED`, registra el intento y cierra |
+| Límite | Más de `JOBRUNNER_MAX_CLIENTS` conexiones: `TOO_MANY_CLIENTS` |
+| Tiempos | Un cliente sin mandar nada por `JOBRUNNER_IDLE_TIMEOUT`, o un mensaje empezado que no termina en `JOBRUNNER_MESSAGE_TIMEOUT`, cierra la conexión |
+| Mensajes | 4 bytes de longitud + JSON. Tolera mensajes que llegan en pedazos o pegados, y responde un error antes de cerrar ante uno inválido |
+| Respuestas grandes | `output` responde por partes; una respuesta que no cabe en `MAX_MESSAGE_BYTES` recibe `RESPONSE_TOO_LARGE` (ADR-015) |
 
-Como `asyncio` solo cambia de tarea en un `await`, el estado compartido se protege así:
+El monitor web (ADR-019) usa la misma lista de redes, escucha en las mismas direcciones, en su propio puerto, y solo acepta `GET`.
+
+## 3. Modelo de concurrencia
+
+Un solo proceso y un solo hilo de `asyncio` atienden a los clientes, al monitor y a los trabajos (ADR-001). SQLite se usa desde hilos con `run_in_executor` (ADR-003). Cada trabajo es un proceso aparte, en su propio grupo y con la marca `JOBRUNNER_JOB_ID` (ADR-008, ADR-016).
 
 | Riesgo | Mecanismo | Referencia |
 |---|---|---|
-| Dos envíos revisan la cola y encolan a la vez | `_submit_lock` cubre de revisar duplicados y capacidad hasta encolar | ADR-006 |
-| Dos envíos con el mismo folio | El mismo candado, y `UNIQUE` en la base como respaldo | ADR-007 |
-| Pasarse del límite de concurrencia | `_running_count + _reserved_count`: el lugar se reserva al sacar el trabajo de la cola | ADR-009 |
-| Cancelar un trabajo que ya salió de la cola y aún no corre | `_en_curso` y `_cancel_requested`; `_run_job` los revisa antes y después de lanzar | ADR-008 |
+| Dos envíos revisan la cola y encolan a la vez | `_submit_lock` de revisar a encolar | ADR-006 |
+| Dos envíos con el mismo folio | El mismo candado y `UNIQUE` en la base | ADR-007 |
+| Pasarse del límite de concurrencia | Lugar reservado al sacar de la cola; `mark_finished` lo libera siempre | ADR-009, ADR-018 |
+| Cancelar un trabajo que está arrancando | `_en_curso` y `_cancel_requested`, revisados antes y después de lanzar | ADR-008 |
+| Caída mientras un trabajo arranca | `launch_started_at` se guarda antes de crear el proceso; la recuperación busca sus procesos por la marca | ADR-016, INC-003 |
+| Base ocupada | Cada conexión espera hasta 15 s; si aun así falla, `PERSIST_ERROR` y el cupo se libera | ADR-018 |
 
-## 3. Máquina de estados
+## 4. Máquina de estados
 
 ```
-                    ┌──────────► CANCELED   (cancelado en cola o en tránsito)
+                    ┌──────────► CANCELED   (cancelado en cola o al arrancar)
                     │
-   (envío) ──► QUEUED ─────────► FAILED     (no se pudo lanzar: -1)
+   (envío) ──► QUEUED ─────────► FAILED     (no se pudo lanzar, o caída mientras arrancaba)
                     │
                     ▼
                  RUNNING ──────► SUCCEEDED  (código 0, sin cancelación pedida)
@@ -47,90 +64,57 @@ Como `asyncio` solo cambia de tarea en un `await`, el estado compartido se prote
                     └──────────► FAILED     (código ≠ 0, señal ajena, falla de captura o caída)
 ```
 
-`SUCCEEDED`, `FAILED` y `CANCELED` son **terminales**: ninguna operación los cambia.
+`SUCCEEDED`, `FAILED` y `CANCELED` son **terminales**.
 
-| De | A | Cuándo | Quién lo escribe | Evento en bitácora |
+| De | A | Cuándo | Quién lo escribe | Evento |
 |---|---|---|---|---|
-| — | QUEUED | Envío aceptado; se guarda y se encola | `submit` | `CREATED` |
-| QUEUED | CANCELED | Se cancela y sigue en la cola | `request_cancel` | `CANCEL_REQUESTED`, `CANCELED` |
-| QUEUED | CANCELED | Se cancela ya fuera de la cola, antes de lanzarlo | `_run_job` | `CANCEL_REQUESTED`, `CANCELED` |
-| QUEUED | FAILED | `launcher.start` falla, por ejemplo si el programa no existe. Código -1 | `_run_job` | `FAILED`, `ERROR` |
-| QUEUED | RUNNING | El proceso arrancó; se guarda el PID | `mark_running` | `STARTED` |
+| — | QUEUED | Envío aceptado | `submit` | `CREATED` |
+| QUEUED | CANCELED | Se cancela en la cola o mientras arranca | `request_cancel` o `_run_job` | `CANCEL_REQUESTED`, `CANCELED` |
+| QUEUED | FAILED | `launcher.start` falla. Código -1 | `_run_job` | `FAILED`, `ERROR` |
+| QUEUED | FAILED | Al arrancar, el trabajo estaba en la ventana de arranque de una caída. Código -1 | `recover_on_startup` | `INTERRUPTED` |
+| QUEUED | RUNNING | El proceso arrancó | `mark_running` | `STARTED` |
 | RUNNING | SUCCEEDED | Código 0 y nadie pidió cancelar | `_run_job` | `SUCCEEDED` |
-| RUNNING | FAILED | Código distinto de 0 | `_run_job` | `FAILED` |
-| RUNNING | FAILED | Murió por una señal que nadie pidió. Código negativo | `_run_job` | `KILLED_BY_SIGNAL`, `FAILED` |
-| RUNNING | FAILED | Falló la captura de salida; se termina el grupo. Código -1 | `_run_job` | `FAILED`, `ERROR` |
-| RUNNING | FAILED | Al arrancar, el trabajo había quedado RUNNING tras una caída. Código -1 | `recover_on_startup` | `INTERRUPTED` |
-| RUNNING | CANCELED | Se pidió cancelar, incluso si el programa salió con 0 | `_run_job` | `CANCEL_REQUESTED`, `CANCELED` |
+| RUNNING | FAILED | Código distinto de 0, o señal que nadie pidió | `_run_job` | `FAILED`, `KILLED_BY_SIGNAL` |
+| RUNNING | FAILED | Al arrancar, había quedado RUNNING tras una caída. Código -1 | `recover_on_startup` | `INTERRUPTED` |
+| RUNNING | CANCELED | Se pidió cancelar | `_run_job` | `CANCEL_REQUESTED`, `CANCELED` |
 
-**Regla de escritura:** el estado final de un trabajo que ya salió de la cola lo escribe solo `_run_job`. Por eso varias cancelaciones simultáneas producen un único estado final (RF-26).
+**Trabajos "arrancando":** entre `dequeue()` y `mark_running()` el trabajo sigue `QUEUED` en la base. `health` los reporta en `starting` y los incluye en `queued`, así que nunca dice 0 y 0 con trabajo pendiente (ADR-017, issue #59).
 
-**Estado "en tránsito":** entre `dequeue()` y `mark_running()`, el trabajo sigue `QUEUED` en la base, pero ya no está en la cola. Puede cancelarse (`_en_curso`). `health` no lo cuenta como en cola ni en ejecución; ver #59.
-
-## 4. Persistencia y consistencia
-
-- **Formato:** tabla `jobs` en SQLite, modo WAL, con `client_request_id UNIQUE` (ADR-003, ADR-007).
-- **Escritura:** `save_job` usa `INSERT … ON CONFLICT(id) DO UPDATE` y cada escritura es una transacción (RNF-11, RNF-28).
-- **Conexiones:** cada operación abre y cierra su propia conexión, en un hilo.
-- **Orden al aceptar:** primero se guarda y después se encola, así un trabajo aceptado nunca existe solo en memoria.
-- **La cola vive en memoria** y se reconstruye al arrancar con los trabajos `QUEUED` de la base.
-
-## 5. Recuperación tras reinicio (ADR-010)
-
-`recover_on_startup` corre antes de aceptar conexiones.
+## 5. Recuperación tras reinicio (ADR-010, ADR-016)
 
 | Estado guardado | Acción |
 |---|---|
 | SUCCEEDED, FAILED, CANCELED | No se toca |
-| QUEUED | `cola.restore()`: vuelve a la cola, aunque se exceda `MAX_QUEUE` |
-| RUNNING | Se termina su grupo si sigue vivo y es nuestro, y queda FAILED (-1) con `INTERRUPTED` |
+| QUEUED sin `launch_started_at` | Vuelve a la cola con `restore()` |
+| QUEUED con `launch_started_at` | Estaba arrancando: se terminan sus procesos por la marca y queda FAILED (-1), `INTERRUPTED` |
+| RUNNING | Se termina su grupo si sigue vivo y es nuestro, y queda FAILED (-1), `INTERRUPTED` |
 
-Para no matar un proceso ajeno por un PID reutilizado, `_proceso_es_nuestro` compara la hora de arranque real (`/proc/<pid>/stat`) con `started_at`, con tolerancia de ±2 s:
+La recuperación no lanza nada: los trabajos recuperados se despachan **después** de abrir el puerto (ADR-011, revisión 1).
 
-| Se encuentra | Acción | Evento |
-|---|---|---|
-| Existe y la hora coincide | `killpg` con SIGKILL | `ORPHAN_KILLED` |
-| Existe y la hora no coincide | No se toca | `ORPHAN_SKIPPED` |
-| Ya no existe el líder | `killpg` de todos modos: si el grupo existe, solo quedan descendientes nuestros | `ORPHAN_KILLED` si había algo |
-| Sin permiso | No se toca | `ORPHAN_ERROR` |
+## 6. Arranque y cierre (ADR-011)
 
-## 6. Cancelación y escalamiento (ADR-008)
+**Arranque:** manejadores de señales → validar configuración → recuperar sin lanzar → abrir puerto (si falla, termina) → `SERVICE_STARTED` → despachar → atender.
 
-`launcher.cancel`: SIGTERM al grupo → hasta `grace_seconds` esperando a que desaparezca todo el grupo → SIGKILL si queda alguien → `proc.wait()` para no dejar zombis.
+**Cierre (SIGINT o SIGTERM):** `SHUTDOWN_STARTED` → dejar de aceptar → esperar hasta `SHUTDOWN_TIMEOUT` → cancelar lo que siga → cerrar puerto y conexiones → `SERVICE_STOPPED`.
 
-Cada trabajo se lanza con `start_new_session=True`, por eso su PID es también el ID de su grupo y el Ctrl+C de la terminal del servicio no le llega.
+## 7. Eventos de la bitácora
 
-## 7. Captura de salida (ADR-009)
-
-`stream_output` lee stdout y stderr al mismo tiempo, por bloques de 64 KiB, y los guarda como bytes con `flush()` en cada bloque. La salida se puede consultar mientras el trabajo corre. Los trabajos reciben `stdin=DEVNULL`.
-
-## 8. Arranque y cierre (ADR-011)
-
-**Arranque:** validar configuración → crear carpetas → verificar que el puerto esté libre → abrir base y bitácora → `SERVICE_STARTED` → recuperar → escuchar.
-
-**Cierre (SIGINT o SIGTERM):** `SHUTDOWN_STARTED` → dejar de aceptar → esperar hasta `SHUTDOWN_TIMEOUT` → cancelar lo que siga → esperar hasta 5 s a que se registre → `SERVICE_STOPPED`.
-
-## 9. Eventos de la bitácora
-
-Formato: `fecha UTC | job=<ID o -> | EVENTO | detalle`.
+Formato: `fecha UTC | job=<ID o -> | EVENTO | detalle`, una línea por evento.
 
 | Grupo | Eventos |
 |---|---|
 | Ciclo de un trabajo | `CREATED`, `STARTED`, `SUCCEEDED`, `FAILED`, `CANCELED` |
-| Cancelación y fallas | `CANCEL_REQUESTED`, `KILLED_BY_SIGNAL`, `ERROR` |
-| Solicitudes | `REJECTED`, `DUPLICATE`, `REQUEST_ID_CONFLICT`, `PROTOCOL_ERROR` |
+| Cancelación y fallas | `CANCEL_REQUESTED`, `KILLED_BY_SIGNAL`, `ERROR`, `PERSIST_ERROR` |
+| Solicitudes | `REJECTED`, `DUPLICATE`, `REQUEST_ID_CONFLICT`, `PROTOCOL_ERROR`, `INTERNAL_ERROR` |
+| Red | `ACCESS_DENIED`, `CLIENT_REJECTED`, `CLIENT_TIMEOUT`, `BIND_ALL_INTERFACES` |
 | Recuperación | `INTERRUPTED`, `ORPHAN_KILLED`, `ORPHAN_SKIPPED`, `ORPHAN_ERROR`, `RECOVERY_OVER_CAPACITY` |
-| Servicio | `SERVICE_STARTED`, `SHUTDOWN_STARTED`, `SERVICE_STOPPED`, `SERVICE_ERROR` |
+| Servicio | `SERVICE_STARTED`, `SHUTDOWN_STARTED`, `SERVICE_STOPPED`, `SERVICE_ERROR`, `MONITOR_STARTED` |
 
-El escalamiento a SIGKILL se registra en la salida del servicio mediante `logging`, no en `jobrunner.log`.
-
-## 10. Límites y defectos conocidos
+## 8. Límites conocidos
 
 | Tema | Situación | Referencia |
 |---|---|---|
-| Acceso remoto | `allowed_networks` se recibe pero no se aplica | Hito 3 |
-| Proceso que sale de su grupo (`setsid`) | Queda fuera de control | ADR-008 |
-| Salidas de varios MB en `output` | Pueden exceder `MAX_MESSAGE_BYTES` | ADR-009 |
-| Crecimiento del disco | No hay borrado automático | ADR-012 |
-| `database is locked` bajo carga | Un trabajo válido puede terminar FAILED (-1) | #58 |
-| `health` no cuenta trabajos en tránsito | Puede reportar 0 y 0 con un trabajo por arrancar | #59 |
+| Autenticación | Se controla por IP de origen, no por usuario; la VPN agrega la identificación del equipo | ADR-013 |
+| Trabajos interactivos | No soportados: `stdin` vacío | ADR-009 |
+| Crecimiento del disco | Sin borrado automático | ADR-012 |
+| Base muy ocupada | Pasados 15 s, el trabajo queda con `PERSIST_ERROR` y la recuperación lo deja en un estado final al siguiente arranque | ADR-018 |

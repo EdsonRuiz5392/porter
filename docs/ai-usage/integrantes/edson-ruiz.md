@@ -3,7 +3,7 @@
 **Autor:** Edson Ruiz
 **Modalidad:** En conversación continua a lo largo del Avance.
 **Herramienta:** Claude (Claude Code).
-**Área:** Verificación y trazabilidad · **Avances:** 1 y 2
+**Área:** Verificación y trazabilidad · **Avances:** 1, 2 y entrega final
 
 ## Usos de la IA
 
@@ -42,3 +42,23 @@ No escribí código de `src/` con esta herramienta. Las decisiones técnicas del
 | **Aceptado** | Probar el servicio bajo las condiciones que pide la Technical Review 2 | Repetí las corridas por mi cuenta. La línea base dio 23 de 57 y quedó como evidencia en `verif/results/2026-10-21_avance01-linea-base_bc113057/` |
 | **Modificado** | Interpretar una falla de TC-022 en Kali | Se leyó primero como un posible estado imposible. Al repetir el escenario, el `QUEUED` desapareció 3 segundos después, así que se corrigió el diagnóstico a una lectura transitoria (#59) |
 | **Rechazado** | Una ruta de trabajo de 33 pasos con ADR y responsables propuestos | No se siguió tal cual, porque el equipo adoptó su propio flujo de PR y su numeración de ADR |
+
+---
+
+## Declaración de uso de IA — Entrega final
+
+Durante la entrega final usé Claude (Anthropic), en Claude Code.
+
+Verificación: la usé para auditar el repositorio y el paquete de código final contra las peticiones de la entrega, para ensayar la guía de ejecución en una carpeta temporal antes de la corrida oficial y para comprobar que la huella del código de mi evidencia "antes" coincidiera con el commit de `main`. Las corridas oficiales las ejecuté yo, con mi usuario, y sus commits son míos.
+
+GitHub: con mi autorización, creó con mi cuenta el milestone "Entrega final" y los issues #66 a #73 a partir del documento de flujo del equipo.
+
+Documentación: redactó el borrador de la documentación de la entrega final (README, guía de usuario, guía técnica, cronograma, riesgos y minutas) a partir del código y del historial del repositorio. Yo la revisé y la subí desde mi rama, con mis propios commits.
+
+No escribí código de `src/` con esta herramienta. Las decisiones técnicas las tomó el equipo, y soy responsable de comprender y defender lo que entregué.
+
+| Tipo | Qué pedí | Qué hice con el resultado |
+|---|---|---|
+| **Aceptado** | Ensayar la guía de ejecución antes de la corrida oficial | La línea base que corrí después dio 58/91, igual que el ensayo salvo variaciones de tiempo, y la subí como evidencia "antes" (PR #63) |
+| **Modificado** | La guía pedía el código del Avance 02 de un zip | Se tomó del propio repositorio con `git archive`, para que la evidencia quedara ligada a un commit y su huella se pudiera comprobar |
+| **Rechazado** | Asignar varios responsables por issue, como venía en el documento de flujo | El profesor pide una persona responsable por issue: se asignó a una y las demás se listan en el cuerpo del issue |
