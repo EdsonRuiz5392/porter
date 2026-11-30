@@ -1,6 +1,6 @@
 # Porter (JobRunner)
 
-Porter es un sistema para Linux que **ejecuta, administra, observa y controla trabajos**: recibe un comando, lo corre en segundo plano como un proceso separado, le da un identificador, y permite consultar su estado, listar los trabajos, cancelarlos y conocer su código de salida. Funciona con un **servicio** que se queda corriendo y un **cliente** de línea de comandos que le envía solicitudes.
+Porter es un sistema para Linux que **ejecuta, administra, observa y controla trabajos**: recibe un comando, lo corre en segundo plano como un proceso separado, le da un identificador, y permite consultar su estado, listar los trabajos, ver su salida, cancelarlos y conocer su código de salida. Funciona con un **servicio** que se queda corriendo y un **cliente** de línea de comandos que le envía solicitudes, desde el mismo equipo o desde otro equipo de la red local o la VPN. Incluye un **monitor web** de solo lectura.
 
 Proyecto de la materia Programación de Sistemas Avanzados, CUCEI, 2026B. "JobRunner" es el nombre de la especificación del cliente; **Porter** es el nombre de nuestra implementación.
 
@@ -16,31 +16,32 @@ Las dos guías llegan al mismo resultado; la segunda explica cada paso y qué de
 
 ## Estado del proyecto
 
-**Al 2 de noviembre de 2026 — Avance 02 (concurrencia, persistencia y robustez).** La operación remota corresponde al Hito 3 y todavía no está disponible.
+**Entrega final, en integración (30 de noviembre de 2026).** Se integra con el flujo de 14 PR de `project-management/` (issues #66 a #73 del milestone "Entrega final").
 
-| Parte | Responsable | Estado |
+| Parte | Responsable | Qué hace en la entrega final |
 |---|---|---|
-| `src/cliente/cli.py` | Dylan | `submit`, `status`, `list`, `cancel`, `output` y `health` |
-| `src/servicio/gestion_trabajos/cola.py`, `control.py` | Dylan | Cola, límite de concurrencia, duplicados, cancelación y recuperación |
-| `src/servicio/gestion_trabajos/launcher.py` | Marcos | Grupo de procesos por trabajo, escalamiento y captura de salida |
-| `src/comun/protocolo.py`, `src/servicio/entrada.py` | Juan | Protocolo con validación y error explícito |
-| `src/servicio/persistencia.py`, `bitacora.py`, `operacion.py`, `main.py` | Ángel | SQLite, bitácora, configuración validada y cierre con límite de tiempo |
-| Verificación (`verif/`) | Edson | Plan, matriz, casos TC y evidencia |
+| `src/comun/acceso_red.py`, `protocolo.py`, `src/servicio/entrada.py` | Juan | Escucha en LAN o VPN, rechaza IPs no permitidas, límites de clientes y tiempos de espera |
+| `src/servicio/gestion_trabajos/cola.py`, `control.py` | Dylan | Cola, concurrencia, salida por partes, recuperación sin doble ejecución |
+| `src/servicio/gestion_trabajos/launcher.py` | Marcos | Grupo de procesos y marca de entorno por trabajo |
+| `src/cliente/cli.py` | Dylan y Marcos | Cliente remoto con `--host`, `--port` y `--timeout` |
+| `src/servicio/persistencia.py`, `bitacora.py`, `operacion.py`, `main.py` | Ángel | Base ocupada, salud, arranque y cierre controlados |
+| `src/servicio/monitor.py`, `monitor_web/` | Dylan y Ángel | Monitor web de solo lectura |
+| Verificación (`verif/`) | Edson | 91 pruebas automatizadas, casos de prueba y evidencia antes y después |
 
-**Resultado de la verificación automatizada (57 pruebas):**
+**Verificación automatizada:**
 
-| Corrida | Código | Entorno | Resultado |
-|---|---|---|---|
-| [`2026-10-21_avance01-linea-base_bc113057`](verif/results/2026-10-21_avance01-linea-base_bc113057/resumen.md) | Avance 01 (`bc11305`) | Kali en WSL2 | **FAIL:** 23 PASS, 32 FAIL, 2 ERROR |
-| [`2026-11-02_avance02-final`](verif/results/2026-11-02_avance02-final/resumen.md) | Avance 02 (`3755ec6`) | Ubuntu 24.04 | **PASS:** 57 de 57 |
-
-**Defectos abiertos:** dos fallas intermitentes observadas en Kali, no en Ubuntu 24.04: #58 (`database is locked` con carga) y #59 (`health` no cuenta los trabajos en tránsito).
+| Corrida | Código | Resultado |
+|---|---|---|
+| [`2026-10-21_avance01-linea-base_bc113057`](verif/results/2026-10-21_avance01-linea-base_bc113057/resumen.md) | Avance 01 | 23 de 57 |
+| [`2026-11-02_avance02-final`](verif/results/2026-11-02_avance02-final/resumen.md) | Avance 02 | 57 de 57 |
+| [`antes_avance02`](verif/results/antes_avance02/resumen.md) | Avance 02 con las pruebas de la entrega final | 58 de 91 (línea base) |
+| `despues_avance03` | Código final | Se genera con la corrida oficial (PR 14 del flujo) |
 
 ## Guía rápida
 
 Para quien ya conoce Linux, Git y Python.
 
-**Requisitos:** Linux (referencia: Ubuntu 24.04 LTS), Python 3.12, `git`, `python3-venv`. No requiere root para operar.
+**Requisitos:** Linux (referencia: Ubuntu 24.04 LTS; también WSL2), Python 3.10 o superior, `git`, `python3-venv`. No requiere root para operar.
 
 ```bash
 git clone https://github.com/EdsonRuiz5392/porter.git
@@ -68,10 +69,11 @@ python -m src.cliente.cli list --status FAILED  # lista, con filtro opcional
 python -m src.cliente.cli cancel <ID>         # SIGTERM al grupo y, tras la gracia, SIGKILL
 python -m src.cliente.cli output <ID> stderr  # salida capturada (stdout por defecto)
 python -m src.cliente.cli health              # resumen de salud
+python -m src.cliente.cli --host 192.168.43.10 list   # contra un servicio en otro equipo
 python -m src.cliente.cli --help
 ```
 
-El servicio se detiene con `Ctrl+C` o `kill -TERM` (cierre controlado, con límite de tiempo `JOBRUNNER_SHUTDOWN_TIMEOUT`). Los datos quedan en `JOBRUNNER_DATA_DIR`: `jobs.db` (SQLite), `jobrunner.log` (bitácora) y la salida de cada trabajo en `output/`. Más detalle en la [guía de usuario](docs/user-guide/guia-usuario.md).
+El servicio se detiene con `Ctrl+C` o `kill -TERM` (cierre controlado, con límite de tiempo `JOBRUNNER_SHUTDOWN_TIMEOUT`). Los datos quedan en `JOBRUNNER_DATA_DIR`: `jobs.db` (SQLite), `jobrunner.log` (bitácora) y la salida de cada trabajo en `output/`. Para operar entre dos equipos, el servicio necesita `JOBRUNNER_HOST` con su IP de la red y `JOBRUNNER_ALLOWED_NETWORKS` con las IPs o la red autorizadas; nunca una red pública. Más detalle en la [guía de usuario](docs/user-guide/guia-usuario.md), sección 4.
 
 **Pruebas, con un solo comando:**
 
@@ -79,7 +81,7 @@ El servicio se detiene con `Ctrl+C` o `kill -TERM` (cierre controlado, con lími
 python3 verif/scripts/run_verificacion.py
 ```
 
-Corre 57 pruebas contra el servicio real, en alrededor de 2 minutos, y guarda la evidencia en `verif/results/<run-id>/` (commit, entorno, comando, salida y resumen PASS/FAIL). Termina con código 0 si todo pasa y 1 si algo falla. Solo usa la biblioteca estándar. Para correr un grupo: `--filtro tc009`. Los casos están en `verif/test-cases/`.
+Corre 91 pruebas contra el servicio real, en unos 3 minutos, y guarda la evidencia en `verif/results/<run-id>/` (commit, entorno, comando, salida y resumen PASS/FAIL). Termina con código 0 si todo pasa y 1 si algo falla. Solo usa la biblioteca estándar. Para correr un grupo: `--filtro tc009`. La evidencia completa (antes, después y repeticiones con carga) se genera con `run_evidencia.py`, según `verif/scripts/README.md`. Los casos están en `verif/test-cases/`.
 
 ## Guía paso a paso
 
@@ -154,13 +156,13 @@ El primero crea la "caja" aislada, el segundo entra en ella y el tercero instala
 python -m src.cliente.cli --help
 ```
 
-**Qué deberías ver:** la lista de comandos disponibles: `submit`, `status`, `list`, `cancel`, `output` y `health`.
+**Qué deberías ver:** la lista de comandos disponibles (`submit`, `status`, `list`, `cancel`, `output` y `health`) y las opciones `--host`, `--port` y `--timeout`.
 
 ```bash
 python3 verif/scripts/run_verificacion.py
 ```
 
-Esto corre las pruebas automáticas del proyecto y tarda alrededor de 2 minutos. **Qué deberías ver:** una lista de pruebas marcadas `ok` o `FAIL` y, al final, `Resultado global: PASS` o `FAIL` y la carpeta donde quedó guardado el resultado.
+Esto corre las pruebas automáticas del proyecto y tarda unos 3 minutos. **Qué deberías ver:** una lista de pruebas marcadas `ok` o `FAIL` y, al final, `Resultado global: PASS` o `FAIL` y la carpeta donde quedó guardado el resultado.
 
 ### Paso 5 — Encender el servicio
 
@@ -228,6 +230,10 @@ Y para ver cómo está el servicio:
 python -m src.cliente.cli health
 ```
 
+### Paso 6b — Usarlo desde otra computadora
+
+Si quieres mandar trabajos desde otra computadora de la misma red (por ejemplo, el hotspot de un celular), sigue la sección 4 de la [guía de usuario](docs/user-guide/guia-usuario.md). En resumen: el servicio se configura con su IP de la red y la lista de equipos permitidos, y desde la otra computadora se agrega `--host <IP del servidor>` antes de cada comando.
+
 **Los estados posibles** de un trabajo:
 
 | Estado | Significa |
@@ -250,7 +256,8 @@ En la terminal del servicio, presiona `Ctrl+C`. El servicio deja de aceptar trab
 | `ensurepip is not available` | `sudo apt install -y python3-venv` y repite el Paso 3 |
 | `No se puede escuchar en…` | Otro programa usa ese puerto: cambia `JOBRUNNER_PORT` o detén el otro |
 | `No module named src` | No estás en la carpeta del proyecto: `cd porter` |
-| `Error de conexión con el servicio` | El servicio no está encendido, o las dos terminales no cargaron la misma configuración (Paso 5) |
+| `Error de conexión con el servicio` | El servicio no está encendido, las dos terminales no cargaron la misma configuración (Paso 5), o desde otro equipo la IP o la red no son correctas |
+| `[ACCESS_DENIED]` | Tu equipo no está en la lista de equipos permitidos del servidor |
 
 ## Cómo funciona por dentro
 
@@ -268,7 +275,7 @@ En la terminal del servicio, presiona `Ctrl+C`. El servicio deja de aceptar trab
         └──────► Bitácora (eventos con fecha e ID de trabajo)
 ```
 
-El **recorrido de una solicitud**: el cliente arma un mensaje y lo envía; `entrada` lo lee y lo valida; `control` valida, guarda el trabajo, lo encola y lo anota en la bitácora, todo con un candado para que dos envíos simultáneos no se estorben; cuando hay lugar, el `launcher` lo arranca en su **propio grupo de procesos**; al terminar, se registra su **código de salida** y su estado final. Una cancelación envía `SIGTERM` a todo el grupo y, si queda alguien vivo tras el tiempo de gracia, `SIGKILL`. Al reiniciar, se recupera el historial y se limpian los procesos que quedaron de una caída.
+El **recorrido de una solicitud**: el cliente arma un mensaje y lo envía, desde el mismo equipo o desde otro de la LAN o la VPN; el servicio revisa que la IP de origen esté permitida; `entrada` lo lee y lo valida; `control` valida, guarda el trabajo, lo encola y lo anota en la bitácora, todo con un candado para que dos envíos simultáneos no se estorben; cuando hay lugar, el `launcher` lo arranca en su **propio grupo de procesos**; al terminar, se registra su **código de salida** y su estado final. Una cancelación envía `SIGTERM` a todo el grupo y, si queda alguien vivo tras el tiempo de gracia, `SIGKILL`. Al reiniciar, se recupera el historial y se limpian los procesos que quedaron de una caída.
 
 El detalle y las transiciones de estado válidas están en [arquitectura y estados](docs/technical-guide/arquitectura-y-estados.md).
 
@@ -283,6 +290,7 @@ El detalle y las transiciones de estado válidas están en [arquitectura y estad
 | `docs/user-guide/` | Guía de usuario |
 | `docs/technical-guide/` | Arquitectura y estados, contratos de interfaz, mapa de uso y módulos explicados |
 | `docs/incidents/` | Incidentes técnicos |
+| `docs/change-requests/` | Cambios pedidos por el cliente y su análisis de impacto |
 | `docs/ai-usage/` | Registro del uso de herramientas de IA |
 | `verif/verification-plan/` | Plan de verificación y matriz de trazabilidad |
 | `verif/test-cases/` | Casos de prueba `TC-XXX` |
@@ -294,7 +302,7 @@ El detalle y las transiciones de estado válidas están en [arquitectura y estad
 
 - **Guía de usuario: [`docs/user-guide/guia-usuario.md`](docs/user-guide/guia-usuario.md)**
 - **Arquitectura y modelo de estados: [`docs/technical-guide/arquitectura-y-estados.md`](docs/technical-guide/arquitectura-y-estados.md)**
-- Decisiones de arquitectura (ADR-000 a ADR-012): [`docs/decisions/`](docs/decisions/)
+- Decisiones de arquitectura: [`docs/decisions/`](docs/decisions/)
 - Incidentes técnicos: [`docs/incidents/`](docs/incidents/)
 - Uso de IA: [`docs/ai-usage/`](docs/ai-usage/)
 - Contratos entre módulos: [`docs/technical-guide/contratos-interfaces.md`](docs/technical-guide/contratos-interfaces.md)
