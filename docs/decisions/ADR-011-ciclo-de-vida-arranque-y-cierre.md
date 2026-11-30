@@ -1,9 +1,9 @@
 # ADR-011: Ciclo de vida del servicio: arranque y cierre controlado (Python)
 
-- Estado: Aceptado
+- Estado: Aceptado (revisión 1: 2026-11-30, ver al final)
 - Fecha: 2026-10-20
 - Requisitos relacionados: RF-14, RF-15, RF-16, RNF-21, RNF-25, RNF-30
-- Relación con otros ADR: complementa ADR-001 (event loop); usa la cancelación de ADR-008; los trabajos QUEUED que quedan al cerrar se recuperan según ADR-010.
+- Relación con otros ADR: complementa ADR-001 (event loop); usa la cancelación de ADR-008; los trabajos QUEUED que quedan al cerrar se recuperan según ADR-010. Modificado por ADR-014 (orden de arranque y cierre de conexiones) y por la revisión 1 de este ADR (señales desde el inicio, Issue #71).
 
 ## Contexto y problema
 RF-15 pide iniciar y detenerse "de forma controlada, sin aceptar trabajos nuevos durante el cierre". La implementación anterior tenía tres problemas:
@@ -46,3 +46,12 @@ Tiempo máximo de cierre ≈ `SHUTDOWN_TIMEOUT + GRACE_SECONDS + 5 s` (unos 40 s
 - Positivas: el cierre siempre termina en un tiempo conocido; no quedan procesos vivos al apagar (RNF-25, RNF-30); ningún trabajo en cola se pierde; los errores de arranque son claros e inmediatos.
 - Negativas: los trabajos más largos que `SHUTDOWN_TIMEOUT` se cancelan al apagar (configurable). La verificación del puerto tiene una ventana mínima entre verificar y abrir, cubierta por la vigilancia de la tarea del servidor.
 - Riesgos y mitigación: un proceso que escapó de su grupo (límite de ADR-008) puede retener los pipes, y el estado final no alcanzaría a registrarse en el margen de 5 s. En ese caso el servicio sale de todos modos; el trabajo queda RUNNING en la base y la siguiente recuperación lo marca `INTERRUPTED` (ADR-010).
+
+## Revisión 1 (2026-11-30): manejadores de señales desde el inicio
+
+**Problema.** `main.py` instalaba los manejadores de SIGINT y SIGTERM después de recuperar el historial y abrir el puerto. Un SIGTERM que llegaba en ese intervalo recibía la acción por defecto de Python, y el servicio moría con código `-15`, sin cierre controlado (RF-15). Se vio una vez en `TC-009 test_sigterm_con_servicio_ocioso`, que manda la señal en cuanto el puerto acepta. El intervalo es corto, pero crece con una recuperación larga.
+
+**Decisión.** Instalar los manejadores al principio de `arrancar()`, antes de cargar la configuración. Si la señal llega durante el arranque, el servicio termina de recuperar y abrir el puerto, y en seguida hace el cierre normal. La alternativa de cancelar el arranque a la mitad se descartó: dejaría la recuperación incompleta, y no gana nada, porque la recuperación es corta.
+
+**Evidencia.** `verif/scripts/test_tc009_tc015_arranque_y_cliente_avance03.py::TC009SenalDuranteElArranque`: con 300 trabajos RUNNING por recuperar, se manda SIGTERM en cuanto aparece `SERVICE_STARTED`. Con el código anterior el servicio termina con `-15`; con el corregido termina con `0`, registra `SHUTDOWN_STARTED` y deja los 300 como `INTERRUPTED`.
+
