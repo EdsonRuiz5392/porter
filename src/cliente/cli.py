@@ -3,10 +3,17 @@ Interfaz de línea de comandos del cliente. Traduce lo que la persona escribió
 en la terminal a un mensaje del protocolo, lo manda al servicio, y muestra la
 respuesta de forma legible, por ejemplo:
     python -m src.cliente.cli submit sleep 5
+    python -m src.cliente.cli --host 192.168.43.10 list
 (sin comillas alrededor de "sleep 5": el comando y cada argumento van separados)
 Responsable: Dylan.
 Ver docs/technical-guide/contratos-interfaces.md, sección 10.
-RF que cubre: 17 (además expone RF-09, 11, 24 y 27).
+RF que cubre: 17, 18 (cliente remoto); además expone RF-09, 11, 24 y 27.
+
+Avance 3: opciones --host, --port y --timeout; la salida se descarga por
+partes (ADR-015); mensajes de ayuda para los errores de red nuevos.
+ADR-018: el tiempo de espera por defecto es 30 s, más que lo que el servicio
+puede esperar a la base de datos, y si se agota en submit o cancel se avisa que
+el servicio pudo haber hecho el cambio de todos modos.
 """
 
 import asyncio
@@ -15,7 +22,11 @@ import sys
 
 from src.comun import protocolo
 
-AYUDA = """Uso: python -m src.cliente.cli <comando> [argumentos]
+# ADR-018: segundos que el cliente espera por defecto. Debe ser mayor que lo que
+# el servicio puede tardar en guardar un envío con la base ocupada.
+TIMEOUT_POR_DEFECTO = 30
+
+AYUDA = """Uso: python -m src.cliente.cli [--host IP] [--port PUERTO] [--timeout SEG] <comando> [argumentos]
 
 Comandos disponibles:
   submit [--request-id FOLIO] <comando> [args...]
@@ -27,34 +38,120 @@ Comandos disponibles:
                                  FAILED o CANCELED)
   cancel <job_id>                Cancelar un trabajo en cola o en ejecución
   output <job_id> [stdout|stderr]
-                                 Ver la salida capturada (stdout por defecto)
+                                 Ver la salida capturada (stdout por defecto), completa
+                                 aunque mida varios MB
   health                         Resumen de salud del servicio
 
-Códigos de salida: 0 = éxito, 1 = error.
-Conexión: variables JOBRUNNER_HOST (127.0.0.1) y JOBRUNNER_PORT (9000)."""
+Opciones de conexión (van ANTES del comando):
+  --host IP        Equipo donde corre el servicio (por defecto JOBRUNNER_HOST o 127.0.0.1).
+                   En el hotspot, la IP del servidor (ej. 192.168.43.10); en la VPN, 10.8.0.1.
+  --port PUERTO    Puerto del servicio (por defecto JOBRUNNER_PORT o 9000).
+  --timeout SEG    Segundos máximos para conectar y para cada respuesta
+                   (por defecto JOBRUNNER_TIMEOUT o 30).
+
+Códigos de salida: 0 = éxito, 1 = error."""
+
+OPCIONES_CONEXION = ("--host", "--port", "--timeout")
 
 
-def _leer_configuracion_conexion() -> tuple[str, int, int]:
+class ErrorUso(Exception):
+    """Los argumentos de la terminal no tienen sentido."""
+
+
+def _leer_configuracion_conexion() -> dict:
     """
     El CLI es un programa aparte del servicio, así que lee sus propias
-    variables de entorno en vez de importar servicio.operacion. Regresa
-    (host, port, max_message_bytes).
+    variables de entorno en vez de importar servicio.operacion.
     """
-    host = os.getenv("JOBRUNNER_HOST", "127.0.0.1")
-    port = int(os.getenv("JOBRUNNER_PORT", 9000))
-    max_message_bytes = int(os.getenv("JOBRUNNER_MAX_MESSAGE_BYTES", 1048576))
-    return host, port, max_message_bytes
+    host = os.getenv("JOBRUNNER_HOST", "127.0.0.1").split(",")[0].strip() or "127.0.0.1"
+    if host in ("0.0.0.0", "::"):          # el servicio escucha en todas: localmente se usa loopback
+        host = "127.0.0.1"
+    return {
+        "host": host,
+        "port": os.getenv("JOBRUNNER_PORT", "9000"),
+        # ADR-018: debe ser mayor que lo que el servicio puede tardar en guardar
+        # un envío con la base ocupada (hasta 2 esperas de 15 s con --request-id).
+        "timeout": os.getenv("JOBRUNNER_TIMEOUT", str(TIMEOUT_POR_DEFECTO)),
+        "max_len": os.getenv("JOBRUNNER_MAX_MESSAGE_BYTES", "1048576"),
+    }
 
 
-async def _enviar_solicitud(host: str, port: int, mensaje: dict, max_len: int) -> dict:
-    """Abre la conexión, manda el mensaje, lee la respuesta, y cierra."""
-    reader, writer = await asyncio.open_connection(host, port)
+def _separar_opciones(argv: list[str], conexion: dict) -> list[str]:
+    """Quita --host/--port/--timeout del principio de argv y los guarda en conexion."""
+    while argv and argv[0] in OPCIONES_CONEXION:
+        opcion = argv[0]
+        if len(argv) < 2 or not argv[1].strip():
+            raise ErrorUso(f"{opcion} necesita un valor.")
+        conexion[opcion[2:]] = argv[1].strip()
+        argv = argv[2:]
+    return argv
+
+
+def _validar_conexion(conexion: dict) -> dict:
     try:
-        await protocolo.write_message(writer, mensaje)
-        return await protocolo.read_message(reader, max_len)
-    finally:
-        writer.close()
-        await writer.wait_closed()
+        port = int(conexion["port"])
+        timeout = float(conexion["timeout"])
+        max_len = int(conexion["max_len"])
+    except ValueError:
+        raise ErrorUso("--port, --timeout y JOBRUNNER_MAX_MESSAGE_BYTES deben ser números.") from None
+    if not 1 <= port <= 65535:
+        raise ErrorUso("el puerto debe estar entre 1 y 65535.")
+    if timeout <= 0:
+        raise ErrorUso("--timeout debe ser mayor que 0.")
+    return {"host": conexion["host"], "port": port, "timeout": timeout, "max_len": max_len}
+
+
+class Conexion:
+    """Una conexión al servicio por la que se pueden mandar varias solicitudes seguidas."""
+
+    def __init__(self, host: str, port: int, timeout: float, max_len: int):
+        self.host, self.port, self.timeout, self.max_len = host, port, timeout, max_len
+        self.reader = self.writer = None
+
+    async def __aenter__(self):
+        self.reader, self.writer = await asyncio.wait_for(
+            asyncio.open_connection(self.host, self.port), self.timeout)
+        return self
+
+    async def __aexit__(self, *exc):
+        self.writer.close()
+        try:
+            await self.writer.wait_closed()
+        except (ConnectionError, OSError):
+            pass
+
+    async def pedir(self, mensaje: dict) -> dict:
+        await protocolo.write_message(self.writer, mensaje, timeout=self.timeout)
+        return await protocolo.read_message(self.reader, self.max_len, idle_timeout=self.timeout,
+                                            message_timeout=self.timeout)
+
+
+async def _enviar_solicitud(conexion: dict, mensaje: dict) -> dict:
+    """Abre la conexión, manda el mensaje, lee la respuesta, y cierra."""
+    async with Conexion(**conexion) as c:
+        return await c.pedir(mensaje)
+
+
+async def _descargar_salida(conexion: dict, mensaje: dict) -> dict:
+    """
+    ADR-015: pide la salida por partes por la misma conexión y la va
+    imprimiendo, hasta que el servicio responde eof. Regresa la última
+    respuesta (o el error).
+    """
+    async with Conexion(**conexion) as c:
+        offset = 0
+        while True:
+            pedido = dict(mensaje, offset=offset, max_bytes=c.max_len)
+            respuesta = await c.pedir(pedido)
+            if respuesta.get("type") != "output_response":
+                return respuesta
+            sys.stdout.write(respuesta.get("content", ""))
+            siguiente = respuesta.get("next_offset")
+            # Un servicio del avance 2 no manda next_offset: ya mandó todo de una vez.
+            if respuesta.get("eof", True) or siguiente is None or siguiente <= offset:
+                sys.stdout.flush()
+                return respuesta
+            offset = siguiente
 
 
 def _error(texto: str) -> int:
@@ -130,38 +227,96 @@ def _mostrar(comando: str, respuesta: dict) -> None:
     elif comando == "cancel":
         print(f"[*] Cancelación procesada. ID: {respuesta.get('job_id')} | Resultado: {respuesta.get('result')}")
     elif comando == "output":
-        print(respuesta.get("content", ""), end="")
+        pass                                   # ya se imprimió mientras se descargaba
     elif comando == "health":
         estado = "activo" if respuesta.get("active") else "cerrando"
         print(f"[*] Servicio {estado} | En ejecución: {respuesta.get('running')} | "
               f"En cola: {respuesta.get('queued')} | Errores recientes: {respuesta.get('recent_errors')}")
+        if "max_concurrency" in respuesta:           # servicio del avance 3
+            ventana = respuesta.get("error_window_s")
+            minutos = f"{ventana / 60:g} min" if isinstance(ventana, (int, float)) else "?"
+            print(f"    Límites: {respuesta.get('max_concurrency')} simultáneos | cola de "
+                  f"{respuesta.get('max_queue')} | Clientes: {respuesta.get('clients_connected')}"
+                  f"/{respuesta.get('max_clients')}")
+            print(f"    Activo desde hace {respuesta.get('uptime_s')} s | Rechazos recientes: "
+                  f"{respuesta.get('recent_rejected')} | Ventana de 'recientes': {minutos}")
+            if respuesta.get("listening"):
+                print(f"    Escuchando en: {', '.join(respuesta['listening'])}")
+            for e in respuesta.get("last_errors") or []:
+                print(f"    ! {e.get('at')} {e.get('event')} job={e.get('job_id') or '-'} {e.get('detail')}")
+
+
+def _aviso_tiempo_agotado(mensaje: dict) -> list[str]:
+    """
+    ADR-018: que el cliente deje de esperar no significa que el servicio no
+    haya hecho el cambio; puede estar esperando a la base y terminar después.
+    """
+    tipo = mensaje.get("type")
+    if tipo == "submit":
+        lineas = ["    El servicio pudo haber aceptado el trabajo de todos modos: revisa con 'list'",
+                  "    antes de reenviarlo, para no ejecutarlo dos veces."]
+        folio = mensaje.get("client_request_id")
+        if folio:
+            lineas.append(f"    Si lo reenvías, usa el mismo folio (--request-id {folio}): si ya se había")
+            lineas.append("    aceptado, el servicio te devuelve el trabajo original en vez de crear otro.")
+        return lineas
+    if tipo == "cancel":
+        return ["    El servicio pudo haber recibido la cancelación: revisa con "
+                f"'status {mensaje.get('job_id')}'."]
+    return []
+
+
+SUGERENCIAS = {
+    "ACCESS_DENIED": "Tu equipo no está en JOBRUNNER_ALLOWED_NETWORKS del servidor. "
+                     "Revisa tu IP con 'hostname -I' y pide que la agreguen.",
+    "TOO_MANY_CLIENTS": "El servicio está al límite de conexiones; espera unos segundos y reintenta.",
+    "TIMEOUT": "El mensaje tardó demasiado en llegar; revisa la red y reintenta.",
+}
 
 
 def main() -> int:
     """Punto de entrada del CLI: lee argumentos, manda la solicitud, muestra la respuesta."""
-    argv = sys.argv[1:]
-    if not argv or argv[0] in ("--help", "-h"):
-        print(AYUDA)
-        return 0
+    conexion = _leer_configuracion_conexion()
+    try:
+        argv = _separar_opciones(sys.argv[1:], conexion)
+        if not argv or argv[0] in ("--help", "-h"):
+            print(AYUDA)
+            return 0
+        conexion = _validar_conexion(conexion)
+    except ErrorUso as exc:
+        return _error(str(exc))
 
     mensaje = _armar_mensaje(argv)
     if isinstance(mensaje, int):
         return mensaje
 
-    host, port, max_len = _leer_configuracion_conexion()
-
+    host, port = conexion["host"], conexion["port"]
     try:
-        respuesta = asyncio.run(_enviar_solicitud(host, port, mensaje, max_len))
+        if mensaje["type"] == "output":
+            respuesta = asyncio.run(_descargar_salida(conexion, mensaje))
+        else:
+            respuesta = asyncio.run(_enviar_solicitud(conexion, mensaje))
+    except (asyncio.TimeoutError, protocolo.ClientIdleTimeout, protocolo.MessageTimeoutError):
+        print(f"[-] Error de conexión: el servicio en {host}:{port} no respondió en {conexion['timeout']:g} s.")
+        for linea in _aviso_tiempo_agotado(mensaje):
+            print(linea)
+        print("    Revisa que la IP sea la del servidor, que estés en la misma red (hotspot o VPN)")
+        print("    y que el firewall del servidor permita el puerto.")
+        return 1
     except (ConnectionError, OSError) as exc:
         print(f"[-] Error de conexión con el servicio en {host}:{port}: {exc}")
         print("    ¿Está corriendo? Inícialo con: python3 -m src.servicio.main")
+        print("    Si está en otro equipo, usa --host con su IP y revisa que estén en la misma red.")
         return 1
     except (protocolo.ProtocolError, asyncio.IncompleteReadError) as exc:
         print(f"[-] Respuesta inválida del servicio: {exc}")
         return 1
 
     if respuesta.get("type") == "error":
-        print(f"[-] Error del servidor [{respuesta.get('code', 'UNKNOWN')}]: {respuesta.get('message', 'sin descripción')}")
+        codigo = respuesta.get("code", "UNKNOWN")
+        print(f"[-] Error del servidor [{codigo}]: {respuesta.get('message', 'sin descripción')}")
+        if codigo in SUGERENCIAS:
+            print(f"    {SUGERENCIAS[codigo]}")
         return 1
 
     _mostrar(mensaje["type"], respuesta)
