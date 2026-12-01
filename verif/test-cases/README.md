@@ -51,7 +51,7 @@ Crea en `verif/results/`:
 
 Antecedentes: `2026-10-21_avance01-linea-base_bc113057/` (línea base, 23 de 57) y `2026-11-02_avance02-final/` (avance 2, 57 de 57).
 
-Los estados de la tabla vienen de una corrida de referencia hecha con ayuda de IA el 2026-11-21 (91 de 91, dos veces). Se confirman con la corrida oficial.
+Los estados de la tabla son los de la corrida oficial `despues_avance03` (91 de 91, commit `2f6e906`), ejecutada por Edson el 30 de noviembre de 2026 en Kali sobre WSL2, repetida en `despues_avance03_corrida2` y confirmada en Ubuntu 24.04.4 LTS desde un clon limpio con `2026-12-01_tc014-clon-limpio-ubuntu`. Antes, una corrida de referencia hecha con ayuda de IA el 2026-11-21 había dado el mismo resultado.
 
 | Caso | Título | Requisitos | Estado |
 |---|---|---|---|
@@ -68,7 +68,7 @@ Los estados de la tabla vienen de una corrida de referencia hecha con ayuda de I
 | [TC-011](TC-011.md) | Restricción de red | RF-20, RNF-12, RNF-13 | PASS (parte automatizada; falta la demostración entre dos equipos) |
 | [TC-012](TC-012.md) | Fragmentación y mensajes inválidos | RF-21, RF-22, RNF-14, RNF-24 | PASS |
 | [TC-013](TC-013.md) | Configuración y salud | RF-16, RF-24, RF-23, RNF-22, RNF-31 | PASS |
-| [TC-014](TC-014.md) | Construcción desde clon limpio | RNF-01, RNF-02, RNF-03 | PENDIENTE |
+| [TC-014](TC-014.md) | Construcción desde clon limpio | RNF-01, RNF-02, RNF-03 | PASS (equipo; falta que lo reproduzca un tercero) |
 | [TC-015](TC-015.md) | Ayuda y códigos de salida del cliente | RF-17, RNF-21 | PASS (parte automatizada) |
 | [TC-016](TC-016.md) | Saturación de cola | RF-23, RF-25, RNF-29 | PASS |
 | [TC-017](TC-017.md) | Cancelaciones concurrentes | RF-26, RNF-27 | PASS |
