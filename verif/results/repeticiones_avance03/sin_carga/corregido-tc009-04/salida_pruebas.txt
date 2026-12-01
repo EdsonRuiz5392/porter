@@ -1,0 +1,36 @@
+Run ID: repeticiones_avance03/sin_carga/corregido-tc009-04
+Evidencia en: /home/edson/porter/verif/results/repeticiones_avance03/sin_carga/corregido-tc009-04
+
+test_descendiente_con_setsid_tambien_se_termina (test_tc005_tc007_tc009_tc013_robustez_avance03.TC005CancelacionDescendientes.test_descendiente_con_setsid_tambien_se_termina)
+Límite del ADR-008: un nieto que se sale del grupo con setsid sobrevivía a la cancelación. ... ok
+test_caida_durante_el_arranque_no_ejecuta_el_trabajo_dos_veces (test_tc005_tc007_tc009_tc013_robustez_avance03.TC007CaidaEnArranque.test_caida_durante_el_arranque_no_ejecuta_el_trabajo_dos_veces)
+Regresión INC-03: antes la base decía QUEUED, se relanzaba y quedaba un huérfano invisible. ... ok
+test_cierre_no_espera_a_clientes_ociosos (test_tc005_tc007_tc009_tc013_robustez_avance03.TC009CierreConClientes.test_cierre_no_espera_a_clientes_ociosos)
+RNF-25: un cliente conectado sin hacer nada no retrasa el cierre, y su socket se cierra. ... ok
+test_bitacora_registra_el_origen_de_cada_envio (test_tc005_tc007_tc009_tc013_robustez_avance03.TC013SaludAmpliada.test_bitacora_registra_el_origen_de_cada_envio)
+RNF-22: correlacionar solicitud y trabajo, incluida la dirección del cliente. ... ok
+test_errores_recientes_vencen_con_la_ventana (test_tc005_tc007_tc009_tc013_robustez_avance03.TC013SaludAmpliada.test_errores_recientes_vencen_con_la_ventana)
+Defecto 10 del vol. 2: 'recientes' significa dentro de una ventana, no desde el arranque. ... ok
+test_health_trae_configuracion_y_tiempo_activo (test_tc005_tc007_tc009_tc013_robustez_avance03.TC013SaludAmpliada.test_health_trae_configuracion_y_tiempo_activo) ... ok
+test_rechazos_por_validacion_se_registran (test_tc005_tc007_tc009_tc013_robustez_avance03.TC013SaludAmpliada.test_rechazos_por_validacion_se_registran)
+Defecto 3 del vol. 2 (RF-23): los rechazos por validación también quedan en la bitácora. ... ok
+test_cierre_con_tiempo_limite (test_tc009_cierre_controlado.TC009CierreControlado.test_cierre_con_tiempo_limite) ... 
+    TC-009: cierre con límite en 4.21 s (timeout=2, grace=2)
+ok
+test_ctrl_c_hace_el_mismo_cierre_controlado (test_tc009_cierre_controlado.TC009CierreControlado.test_ctrl_c_hace_el_mismo_cierre_controlado)
+Regresión: antes Ctrl+C mataba a los trabajos (FAILED -2). ... ok
+test_durante_el_cierre_no_acepta_nuevos (test_tc009_cierre_controlado.TC009CierreControlado.test_durante_el_cierre_no_acepta_nuevos) ... ok
+test_puerto_ocupado (test_tc009_cierre_controlado.TC009CierreControlado.test_puerto_ocupado)
+Regresión F14: antes quedaba vivo, sin escuchar y lanzando los trabajos recuperados. ... ok
+test_sigterm_con_servicio_ocioso (test_tc009_cierre_controlado.TC009CierreControlado.test_sigterm_con_servicio_ocioso) ... ok
+test_sigterm_durante_el_arranque_hace_cierre_controlado (test_tc009_tc015_arranque_y_cliente_avance03.TC009SenalDuranteElArranque.test_sigterm_durante_el_arranque_hace_cierre_controlado)
+Regresión: antes un SIGTERM justo al arrancar terminaba el servicio con -15. ... ok
+test_el_cliente_espera_mas_que_el_servicio (test_tc009_tc015_arranque_y_cliente_avance03.TC015TiempoDeEsperaDelCliente.test_el_cliente_espera_mas_que_el_servicio)
+ADR-018: el cliente debe esperar al menos lo que suman dos esperas del servicio a la base. ... ok
+test_tiempo_agotado_avisa_que_pudo_haberse_aceptado (test_tc009_tc015_arranque_y_cliente_avance03.TC015TiempoDeEsperaDelCliente.test_tiempo_agotado_avisa_que_pudo_haberse_aceptado)
+Un servicio que acepta la conexión y no contesta: el CLI no debe dar a entender que falló. ... ok
+
+----------------------------------------------------------------------
+Ran 15 tests in 21.311s
+
+OK

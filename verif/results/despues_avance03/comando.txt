@@ -1,0 +1,2 @@
+python verif/scripts/run_verificacion.py --run-id despues_avance03
+(ejecutado en /home/edson/porter)

@@ -1,0 +1,34 @@
+{
+  "run_id": "repeticiones_avance03/sin_carga/corregido-regresion_issues-03",
+  "duracion_s": 14.6,
+  "totales": {
+    "PASS": 3,
+    "FAIL": 0,
+    "ERROR": 0,
+    "SKIP": 0
+  },
+  "resultado_global": "PASS",
+  "pruebas": [
+    {
+      "id": "test_tc013_tc022_tc024_regresion_issues_avance03.TC013SaludEnTransito.test_health_cuenta_los_trabajos_en_transito",
+      "resultado": "PASS",
+      "detalle": "",
+      "segundos": 3.61,
+      "caso": "TC-013"
+    },
+    {
+      "id": "test_tc013_tc022_tc024_regresion_issues_avance03.TC024BaseOcupada.test_bloqueo_de_7s_no_marca_failed_un_trabajo_valido",
+      "resultado": "PASS",
+      "detalle": "",
+      "segundos": 7.47,
+      "caso": "TC-024"
+    },
+    {
+      "id": "test_tc013_tc022_tc024_regresion_issues_avance03.TC024BaseOcupada.test_si_la_base_no_responde_el_cupo_se_libera",
+      "resultado": "PASS",
+      "detalle": "",
+      "segundos": 3.52,
+      "caso": "TC-024"
+    }
+  ]
+}

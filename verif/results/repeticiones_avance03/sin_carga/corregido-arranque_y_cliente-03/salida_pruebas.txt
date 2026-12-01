@@ -1,0 +1,14 @@
+Run ID: repeticiones_avance03/sin_carga/corregido-arranque_y_cliente-03
+Evidencia en: /home/edson/porter/verif/results/repeticiones_avance03/sin_carga/corregido-arranque_y_cliente-03
+
+test_sigterm_durante_el_arranque_hace_cierre_controlado (test_tc009_tc015_arranque_y_cliente_avance03.TC009SenalDuranteElArranque.test_sigterm_durante_el_arranque_hace_cierre_controlado)
+Regresión: antes un SIGTERM justo al arrancar terminaba el servicio con -15. ... ok
+test_el_cliente_espera_mas_que_el_servicio (test_tc009_tc015_arranque_y_cliente_avance03.TC015TiempoDeEsperaDelCliente.test_el_cliente_espera_mas_que_el_servicio)
+ADR-018: el cliente debe esperar al menos lo que suman dos esperas del servicio a la base. ... ok
+test_tiempo_agotado_avisa_que_pudo_haberse_aceptado (test_tc009_tc015_arranque_y_cliente_avance03.TC015TiempoDeEsperaDelCliente.test_tiempo_agotado_avisa_que_pudo_haberse_aceptado)
+Un servicio que acepta la conexión y no contesta: el CLI no debe dar a entender que falló. ... ok
+
+----------------------------------------------------------------------
+Ran 3 tests in 5.431s
+
+OK

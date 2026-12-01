@@ -1,0 +1,16 @@
+Run ID: repeticiones_avance03/con_carga/corregido-tc004-01
+Evidencia en: /home/edson/porter/verif/results/repeticiones_avance03/con_carga/corregido-tc004-01
+
+test_rnf05_consulta_en_menos_de_un_segundo_con_100_trabajos (test_tc004_tc013_consultas_y_salud.TC004Consultas.test_rnf05_consulta_en_menos_de_un_segundo_con_100_trabajos) ... 
+    RNF-05: status 2.2 ms, list(100) 9.2 ms
+ok
+test_rnf06_500_registros_sin_perdida_tras_reinicio (test_tc004_tc013_consultas_y_salud.TC004Consultas.test_rnf06_500_registros_sin_perdida_tras_reinicio) ... ok
+test_status_list_y_filtro (test_tc004_tc013_consultas_y_salud.TC004Consultas.test_status_list_y_filtro) ... ok
+test_configuracion_invalida_no_arranca (test_tc004_tc013_consultas_y_salud.TC013ConfiguracionYSalud.test_configuracion_invalida_no_arranca) ... ok
+test_configuracion_se_registra_al_arrancar (test_tc004_tc013_consultas_y_salud.TC013ConfiguracionYSalud.test_configuracion_se_registra_al_arrancar) ... ok
+test_health (test_tc004_tc013_consultas_y_salud.TC013ConfiguracionYSalud.test_health) ... ok
+
+----------------------------------------------------------------------
+Ran 6 tests in 46.935s
+
+OK
