@@ -1,0 +1,2 @@
+python3 verif/scripts/run_verificacion.py --run-id 2026-12-01_tc014-clon-limpio-ubuntu
+(ejecutado en /tmp/clon-limpio/porter)
