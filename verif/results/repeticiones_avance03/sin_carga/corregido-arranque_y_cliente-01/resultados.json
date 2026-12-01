@@ -1,0 +1,34 @@
+{
+  "run_id": "repeticiones_avance03/sin_carga/corregido-arranque_y_cliente-01",
+  "duracion_s": 5.1,
+  "totales": {
+    "PASS": 3,
+    "FAIL": 0,
+    "ERROR": 0,
+    "SKIP": 0
+  },
+  "resultado_global": "PASS",
+  "pruebas": [
+    {
+      "id": "test_tc009_tc015_arranque_y_cliente_avance03.TC009SenalDuranteElArranque.test_sigterm_durante_el_arranque_hace_cierre_controlado",
+      "resultado": "PASS",
+      "detalle": "",
+      "segundos": 1.74,
+      "caso": "TC-009"
+    },
+    {
+      "id": "test_tc009_tc015_arranque_y_cliente_avance03.TC015TiempoDeEsperaDelCliente.test_el_cliente_espera_mas_que_el_servicio",
+      "resultado": "PASS",
+      "detalle": "",
+      "segundos": 0.04,
+      "caso": "TC-015"
+    },
+    {
+      "id": "test_tc009_tc015_arranque_y_cliente_avance03.TC015TiempoDeEsperaDelCliente.test_tiempo_agotado_avisa_que_pudo_haberse_aceptado",
+      "resultado": "PASS",
+      "detalle": "",
+      "segundos": 3.32,
+      "caso": "TC-015"
+    }
+  ]
+}

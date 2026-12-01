@@ -1,0 +1,55 @@
+{
+  "run_id": "repeticiones_avance03/con_carga/corregido-tc004-02",
+  "duracion_s": 51.4,
+  "totales": {
+    "PASS": 6,
+    "FAIL": 0,
+    "ERROR": 0,
+    "SKIP": 0
+  },
+  "resultado_global": "PASS",
+  "pruebas": [
+    {
+      "id": "test_tc004_tc013_consultas_y_salud.TC004Consultas.test_rnf05_consulta_en_menos_de_un_segundo_con_100_trabajos",
+      "resultado": "PASS",
+      "detalle": "",
+      "segundos": 8.2,
+      "caso": "TC-004"
+    },
+    {
+      "id": "test_tc004_tc013_consultas_y_salud.TC004Consultas.test_rnf06_500_registros_sin_perdida_tras_reinicio",
+      "resultado": "PASS",
+      "detalle": "",
+      "segundos": 36.89,
+      "caso": "TC-004"
+    },
+    {
+      "id": "test_tc004_tc013_consultas_y_salud.TC004Consultas.test_status_list_y_filtro",
+      "resultado": "PASS",
+      "detalle": "",
+      "segundos": 1.1,
+      "caso": "TC-004"
+    },
+    {
+      "id": "test_tc004_tc013_consultas_y_salud.TC013ConfiguracionYSalud.test_configuracion_invalida_no_arranca",
+      "resultado": "PASS",
+      "detalle": "",
+      "segundos": 2.95,
+      "caso": "TC-013"
+    },
+    {
+      "id": "test_tc004_tc013_consultas_y_salud.TC013ConfiguracionYSalud.test_configuracion_se_registra_al_arrancar",
+      "resultado": "PASS",
+      "detalle": "",
+      "segundos": 0.54,
+      "caso": "TC-013"
+    },
+    {
+      "id": "test_tc004_tc013_consultas_y_salud.TC013ConfiguracionYSalud.test_health",
+      "resultado": "PASS",
+      "detalle": "",
+      "segundos": 1.71,
+      "caso": "TC-013"
+    }
+  ]
+}

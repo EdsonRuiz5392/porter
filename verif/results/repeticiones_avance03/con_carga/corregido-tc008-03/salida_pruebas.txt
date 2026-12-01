@@ -1,0 +1,16 @@
+Run ID: repeticiones_avance03/con_carga/corregido-tc008-03
+Evidencia en: /home/edson/porter/verif/results/repeticiones_avance03/con_carga/corregido-tc008-03
+
+test_un_trabajo_que_falla_no_afecta_a_otros (test_tc008_tc020_tc024_fallas_y_recursos.TC008Aislamiento.test_un_trabajo_que_falla_no_afecta_a_otros) ... ok
+test_falla_de_captura_no_deja_procesos_ni_descuadra_el_limite (test_tc008_tc020_tc024_fallas_y_recursos.TC020MuerteInesperada.test_falla_de_captura_no_deja_procesos_ni_descuadra_el_limite)
+Regresión F6: el proceso se termina y la reserva de cupo se libera una sola vez. ... ok
+test_senal_externa_queda_failed_con_diagnostico (test_tc008_tc020_tc024_fallas_y_recursos.TC020MuerteInesperada.test_senal_externa_queda_failed_con_diagnostico)
+Regresión F11: antes kill -9 externo quedaba CANCELED. ... ok
+test_cuatro_lotes_de_90_sin_fugas (test_tc008_tc020_tc024_fallas_y_recursos.TC024RecursosBajoCarga.test_cuatro_lotes_de_90_sin_fugas) ... 
+    TC-024: descriptores abiertos tras cada lote de 90: [8, 8, 8, 8]
+ok
+
+----------------------------------------------------------------------
+Ran 4 tests in 56.734s
+
+OK

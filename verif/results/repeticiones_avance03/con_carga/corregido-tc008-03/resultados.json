@@ -1,0 +1,41 @@
+{
+  "run_id": "repeticiones_avance03/con_carga/corregido-tc008-03",
+  "duracion_s": 56.7,
+  "totales": {
+    "PASS": 4,
+    "FAIL": 0,
+    "ERROR": 0,
+    "SKIP": 0
+  },
+  "resultado_global": "PASS",
+  "pruebas": [
+    {
+      "id": "test_tc008_tc020_tc024_fallas_y_recursos.TC008Aislamiento.test_un_trabajo_que_falla_no_afecta_a_otros",
+      "resultado": "PASS",
+      "detalle": "",
+      "segundos": 2.81,
+      "caso": "TC-008"
+    },
+    {
+      "id": "test_tc008_tc020_tc024_fallas_y_recursos.TC020MuerteInesperada.test_falla_de_captura_no_deja_procesos_ni_descuadra_el_limite",
+      "resultado": "PASS",
+      "detalle": "",
+      "segundos": 2.84,
+      "caso": "TC-020"
+    },
+    {
+      "id": "test_tc008_tc020_tc024_fallas_y_recursos.TC020MuerteInesperada.test_senal_externa_queda_failed_con_diagnostico",
+      "resultado": "PASS",
+      "detalle": "",
+      "segundos": 1.83,
+      "caso": "TC-020"
+    },
+    {
+      "id": "test_tc008_tc020_tc024_fallas_y_recursos.TC024RecursosBajoCarga.test_cuatro_lotes_de_90_sin_fugas",
+      "resultado": "PASS",
+      "detalle": "",
+      "segundos": 49.26,
+      "caso": "TC-024"
+    }
+  ]
+}

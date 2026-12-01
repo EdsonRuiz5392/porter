@@ -1,0 +1,22 @@
+Run ID: repeticiones_avance03/con_carga/corregido-tc022-06
+Evidencia en: /home/edson/porter/verif/results/repeticiones_avance03/con_carga/corregido-tc022-06
+
+test_kill9_con_trabajos_corriendo_y_en_cola (test_tc007_tc022_recuperacion.TC007Recuperacion.test_kill9_con_trabajos_corriendo_y_en_cola) ... ok
+test_nieto_huerfano_con_lider_muerto (test_tc007_tc022_recuperacion.TC007Recuperacion.test_nieto_huerfano_con_lider_muerto) ... ok
+test_pid_reutilizado_no_se_mata (test_tc007_tc022_recuperacion.TC007Recuperacion.test_pid_reutilizado_no_se_mata)
+La base dice RUNNING con un PID que ahora pertenece a otro programa: no se toca. ... ok
+test_bajar_max_queue_con_pendientes (test_tc007_tc022_recuperacion.TC022RecuperacionCapacidad.test_bajar_max_queue_con_pendientes)
+Regresión: antes el servicio no arrancaba (QueueFullError en recover_on_startup). ... ok
+test_base_integra_tras_kill9_durante_escrituras (test_tc007_tc022_recuperacion.TC022RecuperacionCapacidad.test_base_integra_tras_kill9_durante_escrituras)
+RNF-28: matar el servicio en plena actividad no deja la base inutilizable. ... ok
+test_health_cuenta_los_trabajos_en_transito (test_tc013_tc022_tc024_regresion_issues_avance03.TC013SaludEnTransito.test_health_cuenta_los_trabajos_en_transito)
+Regresión Issue TC-022: con un QUEUED en la base, health no puede decir 0 en ejecución y 0 en cola. ... ok
+test_bloqueo_de_7s_no_marca_failed_un_trabajo_valido (test_tc013_tc022_tc024_regresion_issues_avance03.TC024BaseOcupada.test_bloqueo_de_7s_no_marca_failed_un_trabajo_valido)
+Regresión Issue database is locked: un bloqueo de 7 s ya no alcanza los 5 s de antes (ADR-018). ... ok
+test_si_la_base_no_responde_el_cupo_se_libera (test_tc013_tc022_tc024_regresion_issues_avance03.TC024BaseOcupada.test_si_la_base_no_responde_el_cupo_se_libera)
+Regresión: antes el trabajo se quedaba 'en curso' para siempre y su lugar de ejecución se perdía. ... ok
+
+----------------------------------------------------------------------
+Ran 8 tests in 32.708s
+
+OK
